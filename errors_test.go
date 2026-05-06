@@ -2,62 +2,99 @@ package config
 
 import (
 	"errors"
-	"strings"
+	"reflect"
 	"testing"
 )
 
-func TestLoadError_Error_NoDetails(t *testing.T) {
+func TestKeyNotFoundError_Error(t *testing.T) {
 	t.Parallel()
-	e := &LoadError{Message: "test"}
-	got := e.Error()
-	if got != "config: test" {
-		t.Errorf("expected %q, got %q", "config: test", got)
+	e := KeyNotFoundError{Key: "test.key"}
+	expected := "key not found: test.key"
+	if e.Error() != expected {
+		t.Errorf("expected %q, got %q", expected, e.Error())
 	}
 }
 
-func TestLoadError_Error_WithDetails(t *testing.T) {
+func TestKeyNotFoundError_EmptyKey(t *testing.T) {
 	t.Parallel()
-	e := &LoadError{
-		Message: "failed",
-		Details: []LoadErrorDetail{
-			{Path: "/a", Reason: "not found"},
-			{Path: "/b", Reason: "denied"},
-		},
-	}
-	got := e.Error()
-	if !strings.Contains(got, "failed") {
-		t.Error("expected message in output")
-	}
-	if !strings.Contains(got, "/a") || !strings.Contains(got, "/b") {
-		t.Error("expected paths in output")
+	e := KeyNotFoundError{Key: ""}
+	if e.Error() != "key not found: " {
+		t.Errorf("expected %q, got %q", "key not found: ", e.Error())
 	}
 }
 
-func TestLoadError_Unwrap(t *testing.T) {
+func TestConversionError_Error(t *testing.T) {
 	t.Parallel()
-	e := &LoadError{Message: "x"}
-	if !errors.Is(e, ErrNoConfigSource) {
-		t.Error("expected Unwrap to return ErrNoConfigSource")
+	cause := errors.New("invalid value")
+	e := ConversionError{
+		Key:    "port",
+		Value:  "abc",
+		ToType: reflect.TypeFor[int](),
+		Cause:  cause,
+	}
+	msg := e.Error()
+	if msg == "" {
+		t.Error("expected non-empty error message")
 	}
 }
 
-func TestValidationError_Error(t *testing.T) {
+func TestConversionError_Unwrap(t *testing.T) {
 	t.Parallel()
-	e := &ValidationError{Violations: []string{"a is missing", "b out of range"}}
-	got := e.Error()
-	if !strings.Contains(got, "validation failed") {
-		t.Error("expected header")
-	}
-	if !strings.Contains(got, "a is missing") || !strings.Contains(got, "b out of range") {
-		t.Error("expected violations")
+	cause := errors.New("invalid value")
+	e := ConversionError{Key: "test", Value: nil, ToType: nil, Cause: cause}
+	if !errors.Is(&e, cause) {
+		t.Error("expected unwrap to return cause")
 	}
 }
 
-func TestValidationError_Empty(t *testing.T) {
+func TestConversionError_NilCause(t *testing.T) {
 	t.Parallel()
-	e := &ValidationError{}
-	got := e.Error()
-	if !strings.Contains(got, "validation failed") {
-		t.Error("expected header even with no violations")
+	e := ConversionError{Key: "test", Value: nil, ToType: nil, Cause: nil}
+	if e.Unwrap() != nil {
+		t.Error("expected nil unwrap")
+	}
+}
+
+func TestInterpolationError_Error(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("template error")
+	e := InterpolationError{Key: "host", Cause: cause}
+	msg := e.Error()
+	if msg == "" {
+		t.Error("expected non-empty error message")
+	}
+}
+
+func TestInterpolationError_Unwrap(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("template error")
+	e := InterpolationError{Key: "host", Cause: cause}
+	if !errors.Is(&e, cause) {
+		t.Error("expected unwrap to return cause")
+	}
+}
+
+func TestInterpolationError_NilCause(t *testing.T) {
+	t.Parallel()
+	e := InterpolationError{Key: "host", Cause: nil}
+	if e.Unwrap() != nil {
+		t.Error("expected nil unwrap")
+	}
+}
+
+func TestErrorFormatting_WithFormat(t *testing.T) {
+	t.Parallel()
+	e := KeyNotFoundError{Key: "server.port"}
+	expected := "key not found: server.port"
+	if expected != e.Error() {
+		t.Errorf("expected %q, got %q", expected, e.Error())
+	}
+}
+
+func TestErrorFormatting_WithSpecialChars(t *testing.T) {
+	t.Parallel()
+	e := KeyNotFoundError{Key: "key.with.special/chars"}
+	if e.Error() == "" {
+		t.Error("expected non-empty error message")
 	}
 }

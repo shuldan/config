@@ -1,760 +1,411 @@
-# `config` — Универсальный и безопасный загрузчик конфигурации для Go-приложений
+# Config
 
-[![Go CI](https://github.com/shuldan/config/workflows/Go%20CI/badge.svg)](https://github.com/shuldan/config/actions)
-[![codecov](https://codecov.io/gh/shuldan/config/branch/main/graph/badge.svg)](https://codecov.io/gh/shuldan/config)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+Config — это пакет для управления конфигурацией в Go-приложениях. Пакет предоставляет гибкий механизм загрузки конфигурации из различных источников (YAML, JSON, переменные окружения, in-memory карты), автоматическое слияние конфигураций от нескольких источников, интерполяцию шаблонов и преобразование типов.
 
-Пакет `config` предоставляет простой, типобезопасный и расширяемый способ загрузки, объединения, валидации и доступа к конфигурации из различных источников — файлов (JSON/YAML), переменных окружения и произвольных структур Go.
+## Возможности
 
-Спроектирован для использования в проектах, построенных по принципам **DDD**: предоставляет интерфейс `ConfigProvider` для инверсии зависимостей и лёгкого мокирования в тестах.
+- Загрузка конфигурации из YAML, JSON, переменных окружения и in-memory карт
+- Глубокое слияние конфигураций от нескольких источников
+- Интерполяция шаблонов с использованием синтаксиса Go text/template
+- Автоматическое преобразование типов (строки в числа, время, срезы)
+- Потокобезопасный доступ к конфигурации
+- Маппинг значений в структуры через тег `config`
+- Без учета регистра для ключей
 
----
+## Установка
 
-## 🚀 Основные возможности
-
-- **Мультиисточниковость** — загрузка из `.json`, `.yaml`, переменных окружения и `map[string]any`
-- **Глубокое слияние** — несколько источников объединяются в один конфиг с приоритетом (последний загрузчик побеждает)
-- **Вложенные ключи** — доступ через точку: `database.host`, `server.timeouts.read`
-- **Типизированные геттеры** — `string`, `int`, `int64`, `uint64`, `float64`, `bool`, `time.Duration`, `time.Time`, слайсы, map-ы
-- **Привязка к структурам** — `Unmarshal` с поддержкой тегов `cfg`, `default`, `layout`
-- **Валидация** — декларативные правила: обязательные ключи, диапазоны, допустимые значения, регулярные выражения, пользовательские проверки
-- **Шаблонизация** — Go-шаблоны внутри значений: `{{ env "PORT" | default "8080" }}`
-- **Профили окружений** — автоматическая загрузка `config.production.yaml` поверх `config.yaml`
-- **Иммутабельность** — `Config` не изменяется после создания; `WithOverrides` возвращает новую копию
-- **Интерфейс `ConfigProvider`** — для инверсии зависимостей в domain/application слоях
-- **Безопасность** — защита от path traversal при загрузке файлов
-- **Наблюдаемость** — опциональный логгер для диагностики загрузки
-- **Авто-парсинг типов из ENV** — опциональное преобразование строковых значений в `bool`, `int`, `float64`
-
----
-
-## 📦 Установка
-
-**Go 1.24+**
-
-```sh
+```bash
 go get github.com/shuldan/config
 ```
 
----
+## Быстрый старт
 
-## 🧱 Архитектура
-
-### Структура пакета
-
-```
-config/
-├── config.go        # ConfigProvider, Config, New, FromMap, типизированные геттеры, WithOverrides
-├── option.go        # Option, builder, WithLogger, WithLoader, WithProfile, WithProfileFromEnv
-├── loader.go        # Loader interface
-├── yaml_loader.go   # FromYAML, WithBasePath, Optional
-├── json_loader.go   # FromJSON, WithBasePath, Optional
-├── env_loader.go    # FromEnv, WithAutoTypeParse
-├── errors.go        # LoadError, ValidationError, sentinel-ошибки
-├── logger.go        # Logger interface, nopLogger
-├── template.go      # processValue, render, функции шаблонов
-├── unmarshal.go     # Unmarshal + конвертация типов
-├── validation.go    # Validate, Required, InRange, OneOf, MatchRegex, Custom
-└── utils.go         # deepCopy, mergeMaps, normalize, resolveSecurePath, autoParseString
-```
-
-### Интерфейс `ConfigProvider`
-
-Принимайте этот интерфейс в domain- и application-слоях для инверсии зависимостей:
+Простейший пример использования:
 
 ```go
-type ConfigProvider interface {
-    Has(key string) bool
-    Get(key string) any
-    GetString(key string, defaultVal ...string) string
-    GetInt(key string, defaultVal ...int) int
-    GetInt64(key string, defaultVal ...int64) int64
-    GetUint64(key string, defaultVal ...uint64) uint64
-    GetFloat64(key string, defaultVal ...float64) float64
-    GetBool(key string, defaultVal ...bool) bool
-    GetDuration(key string, defaultVal ...time.Duration) time.Duration
-    GetTime(key string, layout string, defaultVal ...time.Time) time.Time
-    GetStringSlice(key string, separator ...string) []string
-    GetIntSlice(key string) []int
-    GetFloat64Slice(key string) []float64
-    GetMap(key string) (map[string]any, bool)
-    GetSub(key string) (ConfigProvider, bool)
-    Unmarshal(key string, target any) error
-    All() map[string]any
-}
-```
+package main
 
-Пример использования в сервисе:
-
-```go
-type OrderService struct {
-    cfg config.ConfigProvider
-}
-
-func NewOrderService(cfg config.ConfigProvider) *OrderService {
-    return &OrderService{cfg: cfg}
-}
-
-func (s *OrderService) MaxItems() int {
-    return s.cfg.GetInt("orders.max_items", 100)
-}
-```
-
-### Интерфейс `Loader`
-
-Для подключения новых источников конфигурации:
-
-```go
-type Loader interface {
-    Load() (map[string]any, error)
-}
-```
-
----
-
-## 📖 Загрузчики
-
-### `FromYAML` — загрузка из YAML-файлов
-
-Принимает список путей-кандидатов. Загружает **первый найденный** файл (fallback-семантика). Чтобы объединить несколько файлов, используйте несколько загрузчиков.
-
-```go
-cfg, err := config.New(
-    config.FromYAML("config.yaml"),
-)
-```
-
-С указанием базовой директории:
-
-```go
-config.FromYAML("config.yaml").WithBasePath("/etc/myapp")
-```
-
-Опциональный файл (отсутствие — не ошибка):
-
-```go
-config.FromYAML("config.local.yaml").Optional()
-```
-
-Fallback-цепочка — загрузится первый существующий:
-
-```go
-config.FromYAML("config.yaml", "config.default.yaml")
-```
-
-### `FromJSON` — загрузка из JSON-файлов
-
-API идентичен `FromYAML`:
-
-```go
-cfg, err := config.New(
-    config.FromJSON("config.json").WithBasePath("/etc/myapp"),
-)
-```
-
-### `FromEnv` — загрузка из переменных окружения
-
-Читает переменные с заданным префиксом. Префикс удаляется из имени ключа. Двойное подчёркивание (`__`) используется как разделитель вложенности.
-
-```sh
-export APP_DATABASE__HOST=localhost
-export APP_DATABASE__PORT=5432
-export APP_DEBUG=true
-```
-
-```go
-cfg, err := config.New(
-    config.FromEnv("APP_"),
+import (
+    "fmt"
+    "github.com/shuldan/config"
 )
 
-cfg.GetString("database.host") // "localhost"
-cfg.GetString("database.port") // "5432" (строка!)
-cfg.GetBool("debug")           // false (строка "true" без авто-парсинга → default)
-```
+func main() {
+    cfg, err := config.Load(
+        config.FromYAML("config.yaml"),
+    )
+    if err != nil {
+        panic(err)
+    }
 
-#### Авто-парсинг типов
+    host, _ := config.Get[string](cfg, "server.host")
+    port, _ := config.Get[int](cfg, "server.port")
 
-По умолчанию все значения из переменных окружения — строки. Включите авто-парсинг для автоматического определения типов:
-
-```go
-config.FromEnv("APP_").WithAutoTypeParse()
-```
-
-Приоритет распознавания: `bool` → `int` → `float64` → `string`
-
-```sh
-export APP_PORT=8080        # → int(8080)
-export APP_DEBUG=true       # → bool(true)
-export APP_RATE=0.75        # → float64(0.75)
-export APP_NAME=myapp       # → string("myapp")
-```
-
-### `FromMap` — создание из `map[string]any`
-
-Создаёт конфигурацию напрямую из Go-map. Map копируется глубоко. Удобно для тестов:
-
-```go
-cfg := config.FromMap(map[string]any{
-    "server": map[string]any{
-        "host": "localhost",
-        "port": 8080,
-    },
-})
-```
-
-### Пользовательский загрузчик
-
-Реализуйте интерфейс `Loader` и передайте его через `WithLoader`:
-
-```go
-type consulLoader struct {
-    addr string
-}
-
-func (l *consulLoader) Load() (map[string]any, error) {
-    // загрузка из Consul...
-    return data, nil
-}
-
-cfg, err := config.New(
-    config.FromYAML("config.yaml"),
-    config.WithLoader(&consulLoader{addr: "localhost:8500"}),
-)
-```
-
----
-
-## 📖 Слияние конфигураций
-
-Загрузчики выполняются последовательно. Каждый следующий мержится поверх предыдущего. Вложенные map-ы объединяются рекурсивно:
-
-```go
-cfg, err := config.New(
-    config.FromYAML("config.defaults.yaml"),  // база
-    config.FromYAML("config.yaml"),           // переопределения
-    config.FromYAML("config.local.yaml").Optional(), // локальные переопределения
-    config.FromEnv("APP_"),                   // env переопределяет всё
-)
-```
-
-**Приоритет**: последний загрузчик — высший приоритет.
-
----
-
-## 📖 Типизированные геттеры
-
-Каждый геттер принимает опциональное значение по умолчанию. Если ключ не найден или значение не конвертируется — возвращается default (или zero value типа).
-
-### Примитивные типы
-
-```go
-// Строка
-host := cfg.GetString("server.host", "0.0.0.0")
-
-// Целое число
-port := cfg.GetInt("server.port", 8080)
-
-// int64
-maxSize := cfg.GetInt64("storage.max_size", 1073741824)
-
-// uint64
-fileLimit := cfg.GetUint64("upload.max_bytes", 10485760)
-
-// Число с плавающей точкой
-rate := cfg.GetFloat64("billing.tax_rate", 0.2)
-
-// Булево значение
-debug := cfg.GetBool("debug", false)
-```
-
-#### Преобразование булевых значений
-
-`GetBool` распознаёт: `true`, `1`, `on`, `yes`, `y` → `true`; `false`, `0`, `off`, `no`, `n` → `false`.
-
-### Время и длительность
-
-```go
-// Длительность — парсит строки вида "5s", "100ms", "2h30m"
-timeout := cfg.GetDuration("server.timeout", 30*time.Second)
-
-// Также поддерживает числа (интерпретируются как миллисекунды)
-// "timeout: 5000" → 5s
-
-// Время — с указанием layout
-startedAt := cfg.GetTime("job.started_at", time.RFC3339, time.Now())
-```
-
-### Слайсы
-
-```go
-// Строковый слайс — из YAML-массива или строки с разделителем
-tags := cfg.GetStringSlice("app.tags")                  // ["web", "api"]
-tags = cfg.GetStringSlice("app.tags_csv")               // "web,api" → ["web", "api"]
-tags = cfg.GetStringSlice("app.tags_pipe", "|")          // "web|api" → ["web", "api"]
-
-// Числовые слайсы
-ports := cfg.GetIntSlice("server.ports")                // [8080, 8081]
-thresholds := cfg.GetFloat64Slice("alert.thresholds")   // [0.5, 0.8, 0.95]
-```
-
-### Map и подконфигурация
-
-```go
-// Map — возвращает глубокую копию
-headers, ok := cfg.GetMap("proxy.headers")
-
-// Подконфигурация — изолированный ConfigProvider
-redisCfg, ok := cfg.GetSub("redis")
-if ok {
-    host := redisCfg.GetString("host")
-    port := redisCfg.GetInt("port")
+    fmt.Printf("Server: %s:%d\n", host, port)
 }
 ```
 
-### Прямой доступ
+## Загрузчики
+
+Пакет предоставляет несколько загрузчиков для разных источников конфигурации.
+
+### YAML
+
+Загрузка конфигурации из YAML-файла:
 
 ```go
-// Проверка существования ключа
-if cfg.Has("feature.enabled") { ... }
-
-// Получение «сырого» значения
-raw := cfg.Get("some.key") // any
-
-// Снимок всей конфигурации (глубокая копия)
-all := cfg.All()
+cfg, err := config.Load(config.FromYAML("config.yaml"))
 ```
 
----
-
-## 📖 Привязка к структурам (`Unmarshal`)
-
-Маппинг конфигурации на типизированные Go-структуры. Поля привязываются по тегу `cfg`; если тег не задан, используется имя поля в нижнем регистре.
-
-### Базовый пример
+Поддерживаются вложенные структуры:
 
 ```yaml
-# config.yaml
-database:
+server:
   host: localhost
-  port: 5432
-  name: myapp
-  timeout: 5s
-  read_only: false
-```
-
-```go
-type DatabaseConfig struct {
-    Host     string        `cfg:"host"`
-    Port     int           `cfg:"port"`
-    Name     string        `cfg:"name"`
-    Timeout  time.Duration `cfg:"timeout"`
-    ReadOnly bool          `cfg:"read_only"`
-}
-
-var dbCfg DatabaseConfig
-err := cfg.Unmarshal("database", &dbCfg)
-// dbCfg.Host     = "localhost"
-// dbCfg.Port     = 5432
-// dbCfg.Timeout  = 5 * time.Second
-// dbCfg.ReadOnly = false
-```
-
-### Вложенные структуры
-
-```yaml
-app:
-  server:
-    host: 0.0.0.0
-    port: 8080
-  database:
-    host: db.example.com
-    port: 5432
-```
-
-```go
-type AppConfig struct {
-    Server   ServerConfig   `cfg:"server"`
-    Database DatabaseConfig `cfg:"database"`
-}
-
-type ServerConfig struct {
-    Host string `cfg:"host"`
-    Port int    `cfg:"port"`
-}
-
-var appCfg AppConfig
-err := cfg.Unmarshal("app", &appCfg)
-```
-
-### Маппинг от корня
-
-```go
-err := cfg.Unmarshal("", &appCfg)
-```
-
-### Значения по умолчанию (`default`)
-
-Если ключ отсутствует в конфигурации, используется значение из тега `default`:
-
-```go
-type ServerConfig struct {
-    Host string `cfg:"host" default:"0.0.0.0"`
-    Port int    `cfg:"port" default:"8080"`
-}
-```
-
-### Формат даты (`layout`)
-
-```go
-type JobConfig struct {
-    ScheduledAt time.Time `cfg:"scheduled_at" layout:"2006-01-02"`
-}
-```
-
-Если `layout` не указан, используется `time.RFC3339`.
-
-### Слайсы
-
-```go
-type Config struct {
-    Tags  []string `cfg:"tags"`
-    Ports []int    `cfg:"ports"`
-}
-```
-
-Строковые значения с разделителем можно настроить через тег `separator`:
-
-```go
-type Config struct {
-    AllowedIPs []string `cfg:"allowed_ips" separator:";"`
-}
-// "192.168.1.1;10.0.0.1" → ["192.168.1.1", "10.0.0.1"]
-```
-
-### Пропуск поля
-
-```go
-type Config struct {
-    Internal string `cfg:"-"` // поле не будет заполняться
-}
-```
-
-### Указатели
-
-```go
-type Config struct {
-    MaxRetries *int          `cfg:"max_retries"`
-    Timeout    *time.Duration `cfg:"timeout"`
-}
-// nil если ключ отсутствует и нет default
-```
-
----
-
-## 📖 Валидация
-
-Метод `Validate` принимает набор правил и возвращает `*ValidationError`, содержащий **все** нарушения (не только первое).
-
-### Встроенные правила
-
-```go
-err := cfg.Validate(
-    // Обязательные ключи
-    config.Required("database.host"),
-    config.Required("database.port"),
-
-    // Числовой диапазон [min, max]
-    config.InRange("database.port", 1, 65535),
-    config.InRange("server.workers", 1, 256),
-
-    // Допустимые строковые значения
-    config.OneOf("log.level", "debug", "info", "warn", "error"),
-
-    // Регулярное выражение
-    config.MatchRegex("database.host", `^[a-zA-Z0-9.\-]+$`),
-
-    // Пользовательская проверка
-    config.Custom("server.timeout", func(v any) error {
-        s, ok := v.(string)
-        if !ok {
-            return fmt.Errorf("expected string")
-        }
-        d, err := time.ParseDuration(s)
-        if err != nil {
-            return fmt.Errorf("invalid duration: %w", err)
-        }
-        if d > 60*time.Second {
-            return fmt.Errorf("timeout too large: %s", d)
-        }
-        return nil
-    }),
-)
-
-if err != nil {
-    // config: validation failed:
-    //   - "database.host": required key is missing
-    //   - "database.port": value 70000 is out of range [1, 65535]
-    log.Fatal(err)
-}
-```
-
-### Программная обработка ошибок валидации
-
-```go
-var valErr *config.ValidationError
-if errors.As(err, &valErr) {
-    for _, violation := range valErr.Violations {
-        fmt.Println("⚠", violation)
-    }
-}
-```
-
-> **Примечание**: `InRange`, `OneOf`, `MatchRegex` не требуют наличия ключа — если ключ отсутствует, правило пропускается. Используйте `Required` отдельно для проверки обязательности.
-
----
-
-## 📖 Шаблонизация значений
-
-Строковые значения конфигурации могут содержать Go-шаблоны (`{{ ... }}`), которые разрешаются при загрузке.
-
-### Доступные функции
-
-| Функция                          | Описание                                 |
-| -------------------------------- | ---------------------------------------- |
-| `{{ env "VAR" }}`               | Значение переменной окружения            |
-| `{{ default "val" (env "X") }}` | Значение по умолчанию, если пусто        |
-| `{{ upper "text" }}`            | Преобразование в верхний регистр         |
-| `{{ lower "TEXT" }}`            | Преобразование в нижний регистр          |
-| `{{ trimSpace " text " }}`     | Удаление пробелов по краям              |
-
-### Пример
-
-```yaml
-server:
-  host: "{{ env \"SERVER_HOST\" | default \"0.0.0.0\" }}"
-  port: "{{ env \"PORT\" | default \"8080\" }}"
-
-database:
-  dsn: "postgres://{{ env \"DB_USER\" }}:{{ env \"DB_PASS\" }}@{{ env \"DB_HOST\" | default \"localhost\" }}:5432/mydb"
-
-app:
-  name: "{{ env \"APP_NAME\" | upper }}"
-```
-
-### Обработка ошибок шаблонов
-
-Ошибки шаблонизации не замалчиваются — `New` вернёт ошибку с указанием проблемного ключа:
-
-```
-config: template rendering failed: key "database.dsn": template parse: ...
-```
-
----
-
-## 📖 Профили окружений
-
-Автоматическая загрузка базового файла и переопределений для конкретного окружения.
-
-### Явное указание профиля
-
-```go
-cfg, err := config.New(
-    config.WithProfile("config.yaml", "production"),
-)
-// Загружает: config.yaml → config.production.yaml (если существует, мержится поверх)
-```
-
-### Определение профиля из переменной окружения
-
-```sh
-export APP_ENV=staging
-```
-
-```go
-cfg, err := config.New(
-    config.WithProfileFromEnv("config.yaml", "APP_ENV"),
-)
-// Загружает: config.yaml → config.staging.yaml (если существует)
-```
-
-Если переменная пуста — загружается только базовый файл.
-
-### Формат определяется автоматически по расширению
-
-```go
-config.WithProfile("config.json", "production")
-// Загружает: config.json → config.production.json
-```
-
----
-
-## 📖 Иммутабельность и `WithOverrides`
-
-`Config` неизменяем после создания. Все методы безопасны для конкурентного использования. `All()`, `GetSub()`, `GetMap()` возвращают глубокие копии.
-
-Для создания изменённой копии используйте `WithOverrides`:
-
-```go
-baseCfg, _ := config.New(
-    config.FromYAML("config.yaml"),
-)
-
-// Новый Config с переопределёнными значениями
-testCfg := baseCfg.WithOverrides(map[string]any{
-    "database.host": "localhost",
-    "database.port": 5433,
-    "log.level":     "debug",
-})
-
-baseCfg.GetString("database.host") // "prod-db.example.com" — не изменился
-testCfg.GetString("database.host") // "localhost"
-```
-
-Ключи с точками раскрываются в вложенные map-ы:
-
-```go
-// "database.host" → {"database": {"host": "localhost"}}
-```
-
-**Идиоматично для тестов:**
-
-```go
-func TestOrderService(t *testing.T) {
-    cfg := baseConfig.WithOverrides(map[string]any{
-        "orders.max_items": 5,
-        "orders.tax_rate":  0.1,
-    })
-    svc := NewOrderService(cfg)
-    // ...
-}
-```
-
----
-
-## 📖 Наблюдаемость
-
-Подключите логгер для диагностики процесса загрузки:
-
-```go
-type Logger interface {
-    Debug(msg string, args ...any)
-}
-```
-
-```go
-cfg, err := config.New(
-    config.WithLogger(myLogger),
-    config.FromYAML("config.yaml", "config.local.yaml"),
-    config.FromEnv("APP_"),
-)
-```
-
-Примеры сообщений:
-
-```
-[config] loader succeeded (keys=23)
-[config] loader failed (error=config: no valid YAML configuration source found: ...)
-[config] ready (total_keys=28)
-```
-
-Если логгер не задан, используется `nopLogger` (ничего не пишет).
-
----
-
-## 📖 Обработка ошибок
-
-### Sentinel-ошибки
-
-```go
-var (
-    config.ErrNoConfigSource  // ни один файл не подошёл
-    config.ErrParseYAML       // ошибка разбора YAML
-    config.ErrParseJSON       // ошибка разбора JSON
-)
-```
-
-### `LoadError` — детали загрузки
-
-Когда ни один файл из списка не подошёл, ошибка содержит причину пропуска каждого пути:
-
-```go
-cfg, err := config.New(
-    config.FromJSON("a.json", "b.json"),
-)
-
-var loadErr *config.LoadError
-if errors.As(err, &loadErr) {
-    for _, detail := range loadErr.Details {
-        fmt.Printf("  %s: %s\n", detail.Path, detail.Reason)
-    }
-}
-// Вывод:
-//   "a.json": path is outside allowed base "/app"
-//   "b.json": file not found
-```
-
-### `ValidationError` — список нарушений
-
-```go
-var valErr *config.ValidationError
-if errors.As(err, &valErr) {
-    fmt.Println("Violations:", len(valErr.Violations))
-}
-```
-
----
-
-## 📖 Безопасность
-
-Файловые загрузчики (`FromYAML`, `FromJSON`) защищают от path traversal:
-
-- Пути разрешаются в абсолютные (`filepath.Abs` + `filepath.Clean`)
-- Проверяется, что путь находится внутри разрешённой базовой директории
-- По умолчанию база — текущая рабочая директория
-- Для изменения базы используйте `WithBasePath`
-
-```go
-// Загрузка из /etc/myapp/ — явное разрешение
-config.FromYAML("config.yaml").WithBasePath("/etc/myapp")
-```
-
----
-
-## 🧪 Полный пример
-
-```yaml
-# config.yaml
-server:
-  host: 0.0.0.0
   port: 8080
   timeout: 30s
-
-database:
-  host: "{{ env \"DB_HOST\" | default \"localhost\" }}"
-  port: 5432
-  name: myapp
-  max_conns: 10
-
-log:
-  level: info
-
-features:
-  - auth
-  - billing
 ```
+
+### JSON
+
+Загрузка конфигурации из JSON-файла:
+
+```go
+cfg, err := config.Load(config.FromJSON("config.json"))
+```
+
+### Переменные окружения
+
+Загрузка конфигурации из переменных окружения с автоматической группировкой по префиксу:
+
+```go
+cfg, err := config.Load(config.FromENV("APP_"))
+```
+
+Для переменных вида `APP_SERVER_PORT=8080` создается вложенная структура:
+
+```go
+map[string]any{
+    "server": map[string]any{
+        "port": "8080",
+    },
+}
+```
+
+По умолчанию используется разделитель `_`. Если в именах переменных используется подчеркивание как часть имени, используйте двойной разделитель `__` между частями ключей:
+
+```go
+cfg, err := config.Load(config.FromENVWithSeparator("APP_", "__"))
+```
+
+Для переменной `APP_DATABASE__CONNECTION_STRING=postgres://...` создастся:
+
+```go
+map[string]any{
+    "database": map[string]any{
+        "connection_string": "postgres://...",
+    },
+}
+```
+
+### In-memory карта
+
+Создание конфигурации из in-memory карты (удобно для тестов или значений по умолчанию):
+
+```go
+defaults := map[string]any{
+    "server": map[string]any{
+        "port": 8080,
+        "host": "localhost",
+    },
+}
+cfg, err := config.Load(config.FromMap(defaults))
+```
+
+### Несколько источников
+
+Можно загрузить конфигурацию из нескольких источников. Последующие источники переопределяют предыдущие:
+
+```go
+cfg, err := config.Load(
+    config.FromYAML("config.yaml"),      // базовые значения
+    config.FromJSON("config.local.json"),    // переопределяет YAML
+    config.FromENV("APP_"),             // переопределяет JSON
+)
+```
+
+## Получение значений
+
+### Get
+
+Функция `Get` возвращает типизированное значение из конфигурации:
+
+```go
+// получение строки
+host, err := config.Get[string](cfg, "server.host")
+
+// получение целого числа
+port, err := config.Get[int](cfg, "server.port")
+
+// получение числа с плавающей точкой
+rate, err := config.Get[float64](cfg, "server.rate")
+
+// получение булева значения
+enabled, err := config.Get[bool](cfg, "feature.enabled")
+```
+
+Второй необязательный параметр — значение по умолчанию:
+
+```go
+port, err := config.Get[int](cfg, "server.port", 8080)
+```
+
+Если ключ не существует, возвращается значение по умолчанию. Если значение по умолчанию не указано, возвращается ошибка `KeyNotFoundError`.
+
+### MustGet
+
+Функция `MustGet` аналогична `Get`, но вызывает панику при отсутствии ключа или ошибке преобразования:
+
+```go
+port := config.MustGet[int](cfg, "server.port")
+```
+
+Используется для обязательных значений конфигурации при инициализации приложения.
+
+### Интерфейс any
+
+Для получения значения без преобразования типа используйте `any`:
+
+```go
+value, err := config.Get[any](cfg, "server")
+```
+
+## Маппинг в структуру
+
+### Unmarshal
+
+Функция `Unmarshal` маппит поддерево конфигурации в структуру и возвращает значение:
+
+```go
+type ServerConfig struct {
+    Host    string        `config:"host"`
+    Port    int           `config:"port"`
+    Timeout time.Duration `config:"timeout"`
+}
+
+server, err := config.Unmarshal[ServerConfig](cfg, "server")
+```
+
+Поле структуры сопоставляется с ключом конфигурации по тегу `config`. Если тег не указан, используется имя поля в нижнем регистре.
+
+Пример конфигурации:
 
 ```yaml
-# config.production.yaml
 server:
-  port: 443
-
-database:
-  host: "{{ env \"DB_HOST\" }}"
-  max_conns: 100
-
-log:
-  level: warn
+  host: localhost
+  port: 8080
+  timeout: 30s
 ```
+
+Пример кода для всего файла:
+
+```go
+type Config struct {
+    Server ServerConfig `config:"server"`
+}
+
+result, err := config.Unmarshal[Config](cfg, "")
+// или без ключа для корневого уровня
+```
+
+Если `cfg` равен `nil`, `Unmarshal` возвращает zero-значение типа и ошибку `KeyNotFoundError`.
+
+Поле структуры сопоставляется с ключом конфигурации по тегу `config`. Если тег не указан, используется имя поля в нижнем регистре.
+
+Пример конфигурации:
+
+```yaml
+server:
+  host: localhost
+  port: 8080
+  timeout: 30s
+```
+
+Пример кода:
+
+```go
+type Config struct {
+    Server ServerConfig `config:"server"`
+}
+
+var result Config
+err := config.Unmarshal[Config](cfg, "", &result)
+// или без ключа для корневого уровня
+```
+
+## Интерполяция шаблонов
+
+Функция `Interpolate` разрешает выражения шаблонов в строковых значениях конфигурации, используя данные из предоставленного загрузчика:
+
+```go
+// interpolating.yaml
+url: "http://{{ .HOST }}:{{ .PORT }}{{ .PATH }}"
+
+cfg, err := config.Load(config.FromYAML("interpolating.yaml"))
+
+// добавляем данные для интерполяции из переменных окружения
+interpolatedCfg, err := cfg.Interpolate(config.FromENV("APP_"))
+```
+
+Доступны все функции шаблона Go text/template. Дополнительно доступна функция `default`:
+
+```yaml
+url: "{{ .PROTOCOL | default "http" }}://{{ .HOST }}/api"
+```
+
+Если `.PROTOCOL` не определен или пуст, используется значение по умолчанию `http`.
+
+## Подконфигурации
+
+### Sub
+
+Функция `Sub` возвращает новую конфигурацию для вложенного ключа:
+
+```go
+sub := cfg.Sub("server")
+host, _ := config.Get[string](sub, "host")
+```
+
+Если ключ не существует или не является картой, возвращается `nil`.
+
+## Проверка и доступ
+
+### Has
+
+Проверяет наличие ключа:
+
+```go
+exists := config.Has(cfg, "server.host")
+```
+
+### All
+
+Возвращает полную копию всех значений конфигурации:
+
+```go
+all := config.All(cfg)
+```
+
+### Keys
+
+Возвращает все ключи в точечной нотации, отсортированные по алфавиту:
+
+```go
+keys := config.Keys(cfg)
+// ["database.host", "database.port", "server.host", "server.port"]
+```
+
+## Преобразование типов
+
+Пакет автоматически преобразует типы при получении значений.
+
+### Числа
+
+Строки автоматически преобразуются в числа:
+
+```go
+// YAML: port: "8080"
+port, _ := config.Get[int](cfg, "port") // 8080
+```
+
+Поддерживаются: int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64
+
+### Время (Duration)
+
+Строки автоматически преобразуются в time.Duration:
+
+```go
+// YAML: timeout: "30s"
+timeout, _ := config.Get[time.Duration](cfg, "timeout") // 30s
+```
+
+Также поддерживаются числовые значения в наносекундах:
+
+```go
+// YAML: timeout: 30000 (30000 наносекунд = 30 микросекунд)
+```
+
+### Срезы (Slice)
+
+Значения массивов преобразуются в срезы:
+
+```go
+// YAML: ports: [8080, 8081, 8082]
+ports, _ := config.Get[[]int](cfg, "ports")
+```
+
+### Структуры
+
+Значения-мапы автоматически преобразуются в структуры (см. Unmarshal).
+
+## Обработка ошибок
+
+### KeyNotFoundError
+
+Возвращается, когда ключ не существует в конфигурации:
+
+```go
+_, err := config.Get[string](cfg, "missing.key")
+var keyErr *config.KeyNotFoundError
+if errors.As(err, &keyErr) {
+    // ключ не найден
+}
+```
+
+### ConversionError
+
+Возвращается, когда значение невозможно преобразовать в запрошенный тип:
+
+```go
+_, err := config.Get[int](cfg, "string.value")
+// ошибка, если значение = "abc"
+```
+
+### InterpolationError
+
+Возвращается при ошибке интерполяции шаблона:
+
+```go
+_, err := cfg.Interpolate(loader)
+if err != nil {
+    var interpErr *config.InterpolationError
+    if errors.As(err, &interpErr) {
+        log.Printf("Ошибка в ключе %s: %v", interpErr.Key, interpErr.Cause)
+    }
+}
+```
+
+## Потокобезопасность
+
+Структура `Config` безопасна для параллельных чтений. Все методы доступа используют мьютексы для защиты данных.
+
+Функции `Get`, `MustGet`, `Unmarshal`, `Has`, `All`, `Keys` не изменяют исходный `Config` — они потокобезопасны.
+
+Метод `Interpolate` возвращает новый `Config` вместо изменения оригинального.
+
+## Поведение при nil конфигурации
+
+Если `cfg` равен `nil`, поведение функций следующее:
+
+- `Get` — возвращает zero-значение типа и ошибку `config is nil`
+- `MustGet` — вызывает панику
+- `Unmarshal` — возвращает zero-значение типа и ошибку `config is nil`
+- `Has` — возвращает `false`
+- `All` — возвращает `nil`
+- `Keys` — возвращает `nil`
+- `Sub` — возвращает `nil`
+
+## Полный пример
 
 ```go
 package main
@@ -762,128 +413,85 @@ package main
 import (
     "fmt"
     "log"
-    "log/slog"
-    "time"
+    "os"
 
     "github.com/shuldan/config"
 )
 
-type AppConfig struct {
-    Server   ServerConfig   `cfg:"server"`
-    Database DatabaseConfig `cfg:"database"`
-    Log      LogConfig      `cfg:"log"`
-    Features []string       `cfg:"features"`
-}
-
 type ServerConfig struct {
-    Host    string        `cfg:"host" default:"0.0.0.0"`
-    Port    int           `cfg:"port" default:"8080"`
-    Timeout time.Duration `cfg:"timeout" default:"30s"`
+    Host         string        `config:"host"`
+    Port         int           `config:"port"`
+    ReadTimeout  time.Duration `config:"read_timeout"`
+    WriteTimeout time.Duration `config:"write_timeout"`
 }
 
 type DatabaseConfig struct {
-    Host     string `cfg:"host"`
-    Port     int    `cfg:"port"`
-    Name     string `cfg:"name"`
-    MaxConns int    `cfg:"max_conns" default:"10"`
+    Host     string `config:"host"`
+    Port     int    `config:"port"`
+    Database string `config:"database"`
 }
 
-type LogConfig struct {
-    Level string `cfg:"level" default:"info"`
+type AppConfig struct {
+    Server  ServerConfig  `config:"server"`
+    Database DatabaseConfig `config:"database"`
 }
 
 func main() {
-    cfg, err := config.New(
-        config.WithLogger(slog.Default()),
-        config.WithProfileFromEnv("config.yaml", "APP_ENV"),
-        config.FromEnv("APP_").WithAutoTypeParse(),
+    // создаем загрузчики
+    cfg, err := config.Load(
+        config.FromYAML("config.yaml"),
+        config.FromENV("APP_"),
     )
     if err != nil {
         log.Fatal(err)
     }
 
-    // Валидация
-    if err := cfg.Validate(
-        config.Required("database.host"),
-        config.Required("database.port"),
-        config.InRange("database.port", 1, 65535),
-        config.InRange("database.max_conns", 1, 1000),
-        config.OneOf("log.level", "debug", "info", "warn", "error"),
-    ); err != nil {
+    // интерполяция шаблонов
+    cfg, err = cfg.Interpolate(config.FromENV("APP_"))
+    if err != nil {
         log.Fatal(err)
     }
 
-    // Привязка к структуре
-    var appCfg AppConfig
-    if err := cfg.Unmarshal("", &appCfg); err != nil {
+    // получаем конкретные значения
+    host, err := config.Get[string](cfg, "server.host", "localhost")
+    if err != nil {
+        log.Fatal(err)
+    }
+    port, err := config.Get[int](cfg, "server.port", 8080)
+    if err != nil {
         log.Fatal(err)
     }
 
-    fmt.Printf("Server: %s:%d (timeout: %s)\n",
-        appCfg.Server.Host, appCfg.Server.Port, appCfg.Server.Timeout)
-    fmt.Printf("Database: %s:%d/%s (max_conns: %d)\n",
-        appCfg.Database.Host, appCfg.Database.Port,
-        appCfg.Database.Name, appCfg.Database.MaxConns)
-    fmt.Printf("Log level: %s\n", appCfg.Log.Level)
-    fmt.Printf("Features: %v\n", appCfg.Features)
-
-    // Прямой доступ (альтернатива)
-    timeout := cfg.GetDuration("server.timeout", 30*time.Second)
-    features := cfg.GetStringSlice("features")
-
-    // Подконфигурация
-    if dbCfg, ok := cfg.GetSub("database"); ok {
-        fmt.Println("DB host:", dbCfg.GetString("host"))
+    // или маппим в структуру
+    appConfig, err := config.Unmarshal[AppConfig](cfg, "")
+    if err != nil {
+        log.Fatal(err)
     }
 
-    _ = timeout
-    _ = features
+    fmt.Printf("Server: %s:%d\n", host, port)
+    fmt.Printf("Database: %s:%d/%s\n",
+        appConfig.Database.Host,
+        appConfig.Database.Port,
+        appConfig.Database.Database,
+    )
 }
 ```
 
----
+Конфигурация может выглядеть так:
 
-## 🛠️ Работа с проектом
+```yaml
+server:
+  host: "{{ .SERVER_HOST }}"
+  port: "{{ .SERVER_PORT }}"
+  read_timeout: 30s
+  write_timeout: 30s
 
-### Установка инструментов
-
-```sh
-make install-tools
+database:
+  host: localhost
+  port: 5432
+  database: myapp
 ```
 
-Устанавливает:
-- `golangci-lint` (v2.4.0)
-- `goimports`
-- `gosec`
+## Лицензия
 
-### Локальная проверка
-
-```sh
-make all
-```
-
-Выполняет: проверку форматирования, статический анализ, security-сканирование, запуск тестов.
-
-### CI-проверка
-
-```sh
-make ci
-```
-
----
-
-## 📄 Лицензия
-
-Распространяется под лицензией [MIT](LICENSE).
-
----
-
-## 🤝 Вклад в проект
-
-PR и issue приветствуются! Обязательно соблюдайте стиль кода и покрывайте новый функционал тестами.
-
----
-
-> **Автор**: MSeytumerov  
-> **Репозиторий**: `github.com/shuldan/config`  
-> **Go**: `1.24.2`
+MIT

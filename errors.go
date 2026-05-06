@@ -1,61 +1,43 @@
 package config
 
 import (
-	"errors"
 	"fmt"
-	"strings"
+	"reflect"
 )
 
-var (
-	ErrNoConfigSource = errors.New("no valid configuration source found")
-	ErrParseYAML      = errors.New("failed to parse YAML")
-	ErrParseJSON      = errors.New("failed to parse JSON")
-)
-
-type LoadErrorDetail struct {
-	Path   string
-	Reason string
+type KeyNotFoundError struct {
+	Key string
 }
 
-type LoadError struct {
-	Message string
-	Details []LoadErrorDetail
+func (e *KeyNotFoundError) Error() string {
+	return fmt.Sprintf("key not found: %s", e.Key)
 }
 
-func (e *LoadError) Error() string {
-	if len(e.Details) == 0 {
-		return "config: " + e.Message
-	}
-
-	var b strings.Builder
-	b.WriteString("config: ")
-	b.WriteString(e.Message)
-	b.WriteString(":")
-
-	for _, d := range e.Details {
-		b.WriteString("\n  - ")
-		fmt.Fprintf(&b, "%q: %s", d.Path, d.Reason)
-	}
-
-	return b.String()
+type ConversionError struct {
+	Key    string
+	Value  any
+	ToType reflect.Type
+	Cause  error
 }
 
-func (e *LoadError) Unwrap() error {
-	return ErrNoConfigSource
+func (e *ConversionError) Error() string {
+	return fmt.Sprintf("cannot convert key %q (value %v of type %T) to %v: %v",
+		e.Key, e.Value, e.Value, e.ToType, e.Cause)
 }
 
-type ValidationError struct {
-	Violations []string
+func (e *ConversionError) Unwrap() error {
+	return e.Cause
 }
 
-func (e *ValidationError) Error() string {
-	var b strings.Builder
-	b.WriteString("config: validation failed:")
+type InterpolationError struct {
+	Key   string
+	Cause error
+}
 
-	for _, v := range e.Violations {
-		b.WriteString("\n  - ")
-		b.WriteString(v)
-	}
+func (e *InterpolationError) Error() string {
+	return fmt.Sprintf("interpolation failed for key %q: %v", e.Key, e.Cause)
+}
 
-	return b.String()
+func (e *InterpolationError) Unwrap() error {
+	return e.Cause
 }
